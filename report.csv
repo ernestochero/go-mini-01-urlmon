@@ -1,0 +1,3 @@
+url,status_code,latency_ms,final_url,error
+https://google.com,200,333,https://www.google.com/,
+https://github.com,200,414,https://github.com,

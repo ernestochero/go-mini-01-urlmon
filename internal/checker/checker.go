@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -26,63 +27,60 @@ func Run(ctx context.Context, urls []string, concurrency int, timeout time.Durat
 		Timeout: timeout,
 	}
 
-	// workers
-	for i := 0; i < concurrency; i++ {
-		go func() {
-			for u := range jobs {
-				start := time.Now()
-				res := Result{URL: u}
+    // workers
+    var wg sync.WaitGroup
+    wg.Add(concurrency)
+    for i := 0; i < concurrency; i++ {
+        go func() {
+            defer wg.Done()
+            for u := range jobs {
+                start := time.Now()
+                res := Result{URL: u}
 
-				// Context per request
-				rctx, cancel := context.WithTimeout(ctx, timeout)
-				req, err := http.NewRequestWithContext(rctx, http.MethodGet, u, nil)
-				if err != nil {
-					res.Err = err.Error()
-					out <- res
-					cancel()
-					continue
-				}
-				resp, err := client.Do(req)
-				if err != nil {
-					res.Err = err.Error()
-					res.Latency = time.Since(start)
-					out <- res
-					cancel()
-					continue
-				}
-				res.StatusCode = resp.StatusCode
-				res.FinalURL = resp.Request.URL.String()
-				res.Latency = time.Since(start)
-				_ = resp.Body.Close()
-				out <- res
-				cancel()
-			}
-		}()
-	}
+                // Context per request
+                rctx, cancel := context.WithTimeout(ctx, timeout)
+                req, err := http.NewRequestWithContext(rctx, http.MethodGet, u, nil)
+                if err != nil {
+                    res.Err = err.Error()
+                    out <- res
+                    cancel()
+                    continue
+                }
+                resp, err := client.Do(req)
+                if err != nil {
+                    res.Err = err.Error()
+                    res.Latency = time.Since(start)
+                    out <- res
+                    cancel()
+                    continue
+                }
+                res.StatusCode = resp.StatusCode
+                res.FinalURL = resp.Request.URL.String()
+                res.Latency = time.Since(start)
+                _ = resp.Body.Close()
+                out <- res
+                cancel()
+            }
+        }()
+    }
 
-	// feeder
-	go func() {
-		for _, u := range urls {
-			select {
-			case <-ctx.Done():
-				break
-			case jobs <- u:
-			}
-		}
-		close(jobs)
-	}()
+    // feeder
+    go func() {
+        defer close(jobs)
+        for _, u := range urls {
+            select {
+            case <-ctx.Done():
+                return
+            case jobs <- u:
+            }
+        }
+    }()
 	
-	// closer
-	go func() {
-		// naive close: wait for queue to drain by polling
-		// (good enough for a small exercise; production would use sync.WaitGroup)
-		for range time.Tick(10 * time.Millisecond) {
-			if len(jobs) == 0 {
-				close(out)
-				return
-			}
-		}
-	}()
+    // closer: wait for workers to finish, then close out
+    go func() {
+        wg.Wait()
+        close(out)
+    }()
 	
 	return out
 }
